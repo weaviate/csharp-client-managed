@@ -13,6 +13,9 @@ on:
       - "publishing.md"
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   DOTNET_VERSION: "9.x"
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
@@ -240,48 +243,57 @@ jobs:
           fi
           echo "✅ All tests passed successfully"
 
-  build-and-publish:
-    name: Build and Publish to NuGet
-    needs: [test-summary]
+  build-package:
+    name: Build NuGet Package
+    needs: [setup]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags')
     permissions:
-      contents: write
+      contents: read
     steps:
-      - name: Check for required secrets
-        run: |
-          if [ -z "${{ secrets.NUGET_APIKEY }}" ]; then echo "Warning: NUGET_APIKEY is not set"; fi
-
       - name: Checkout code
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
-          fetch-depth: 0
-          fetch-tags: true
+          fetch-depth: 0 # MinVer computes the version from tags
+          persist-credentials: false
 
       - name: Setup .NET
         uses: actions/setup-dotnet@c2fa09f4bde5ebb9d1777cf28262a3eb3db3ced7 # v5
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
-      - name: Cache NuGet packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/.*proj') }}
-          restore-keys: |
-            ${{ runner.os }}-nuget-
-
+      # No NuGet cache here: a restored cache could alter the published build.
       - name: Create NuGet package
+        run: dotnet pack -c Release -o out src/Weaviate.Client.Managed/
+
+      - name: Check package version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          dotnet pack -c Release -o out src/Weaviate.Client.Managed/
+          shopt -s nullglob
+          package=(out/Weaviate.Client.Managed.[0-9]*.nupkg)
+          if [ ${#package[@]} -ne 1 ]; then
+            echo "Expected one package, found:"; ls out
+            exit 1
+          fi
+          version="${package[0]#out/Weaviate.Client.Managed.}"
+          version="${version%.nupkg}"
+          echo "Weaviate.Client.Managed: $version"
+          if [ ! -f "out/Weaviate.Client.Managed.${version}.snupkg" ]; then
+            echo "Symbol package missing, found:"; ls out
+            exit 1
+          fi
+          if [ "$REF_TYPE" = "tag" ] && [ "$version" != "${REF_NAME#v}" ]; then
+            echo "Package version $version does not match tag $REF_NAME"
+            exit 1
+          fi
 
-      - name: Push package to NuGet
-        run: dotnet nuget push './out/*.nupkg' --skip-duplicate --api-key ${{ secrets.NUGET_APIKEY }} --source https://api.nuget.org/v3/index.json
-
-      - name: GH Release
-        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
+      - name: Upload NuGet package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          generate_release_notes: true
-          draft: true
-          files: ./out/*.nupkg
-          token: ${{ secrets.GITHUB_TOKEN }}
+          name: csharp-client-managed-nupkg
+          path: |
+            out/*.nupkg
+            out/*.snupkg
+          if-no-files-found: error
+          retention-days: 5
