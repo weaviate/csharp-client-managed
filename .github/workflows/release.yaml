@@ -54,7 +54,9 @@ jobs:
             exit 1
           fi
           # Dry-run mode in Main fakes test results, so that run proves nothing.
-          if gh api "repos/$REPO/commits/$sha" --jq .commit.message | grep -qF '[dry-run]'; then
+          # An assignment, so a failed API call stops the step instead of passing the check.
+          message=$(gh api "repos/$REPO/commits/$sha" --jq .commit.message)
+          if [[ "$message" == *"[dry-run]"* ]]; then
             echo "Tagged commit is marked [dry-run]"
             exit 1
           fi
